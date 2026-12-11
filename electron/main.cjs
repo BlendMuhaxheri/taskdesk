@@ -582,6 +582,11 @@ ipcMain.handle('create:open', (e, preset) => {
 });
 // The window lost the server (web/App.tsx's bottom bar): is this computer offline, or only the server? netcheck.cjs.
 ipcMain.handle('net:check', (e) => (fromTaskdesk(e) ? netReport(true) : null));
+// SSH over the Taskdesk network: the local loopback forward the running mesh helper opened for port 22, or null.
+ipcMain.handle('mesh:ssh', (e) => {
+  if (!fromTaskdesk(e) || !MESH || !meshNode?.ssh) return null;
+  return { addr: meshNode.ssh, host: mesh.serverName(MESH.target), command: mesh.sshCommand(meshNode.ssh) };
+});
 // The page's language (web/i18n.ts, at start and on every change): the menus and dialogs follow it.
 ipcMain.on('app:lang', (e, lang) => {
   if (!fromTaskdesk(e)) return;
@@ -642,6 +647,29 @@ ipcMain.handle('speech:apple-test', (e, wav) => {
   if (!fromTaskdesk(e)) throw new Error('not allowed');
   if (!dict || !(wav instanceof ArrayBuffer) || wav.byteLength > 30 * 1024 * 1024) throw new Error('no recording');
   return dict.appleTest(Buffer.from(wav));
+});
+
+ipcMain.handle('speech:apple-live-start', async (e) => {
+  if (!fromTaskdesk(e)) throw new Error('not allowed');
+  if (!dict?.appleLiveStart) return null;
+  const sender = e.sender;
+  return dict.appleLiveStart((id, text) => {
+    if (!sender.isDestroyed()) sender.send('speech:apple-live-text', { id, text });
+  });
+});
+
+ipcMain.on('speech:apple-live-chunk', (e, id, pcm) => {
+  if (!fromTaskdesk(e) || !dict?.appleLiveChunk || typeof id !== 'number') return;
+  if (!(pcm instanceof ArrayBuffer) && !ArrayBuffer.isView(pcm)) return;
+  const buf = ArrayBuffer.isView(pcm) ? Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength) : Buffer.from(pcm);
+  if (buf.length > 2 * 1024 * 1024) return;
+  dict.appleLiveChunk(id, buf);
+});
+
+ipcMain.handle('speech:apple-live-stop', async (e, id) => {
+  if (!fromTaskdesk(e)) throw new Error('not allowed');
+  await dict?.appleLiveStop?.(typeof id === 'number' ? id : undefined);
+  return true;
 });
 
 ipcMain.handle('speech:mics', (e, order) => {
@@ -825,6 +853,7 @@ function ensureMesh() {
         target: MESH.target,
         state: mesh.stateDir(app.getPath('userData'), MESH.control),
         port,
+        sshListen: '127.0.0.1:0',
         log: (l) => console.log('[mesh]', l),
       });
       node.child.on('exit', (code) => {
@@ -835,7 +864,7 @@ function ensureMesh() {
       // Up only after the quit began: it ends with the app.
       if (quitting()) return void node.stop();
       meshNode = node;
-      console.log(`[mesh] up: ${mesh.serverName(MESH.target)} as ${node.ip || '?'} on ${node.listen}`);
+      console.log(`[mesh] up: ${mesh.serverName(MESH.target)} as ${node.ip || '?'} on ${node.listen}${node.ssh ? ` (ssh ${node.ssh})` : ''}`);
       if (MAC) mesh.writeLive(MESH_LIVE, { url: URL, secret: node.secret });
       if (!meshHooked) {
         meshHooked = true;
@@ -1112,6 +1141,8 @@ function createWindow() {
     // A private task starts only through the IPC call below (from the app's own top page): a link in any frame (a mail
     // in the Inbox, an agent's message) could otherwise start a session with its own prompt on this computer.
     if (url.startsWith('taskdesk://private-task?')) { console.log('[private] ignored a private-task link (only the app starts one)'); return { action: 'deny' }; }
+    const shareId = URL ? mesh.parseShareUrl(url, URL) : null;
+    if (shareId) { openShareWindow(shareId); return { action: 'deny' }; }
     openInBrowser(url);
     return { action: 'deny' };
   });
@@ -1780,6 +1811,27 @@ app.on('open-url', (e, url) => {
 // Mac: the app's Info.plist). A join code asks once, then joins (joinServer); any other
 // link brings Taskdesk forward. A link that comes before the window waits for it.
 let pendingLink = null;
+const hookedSharePartitions = new Set();
+function openShareWindow(shareId) {
+  if (!URL) return;
+  const partition = `share:${shareId}`;
+  const shareUrl = mesh.shareOrigin(URL, shareId);
+  const shareWin = new BrowserWindow({
+    width: 1120,
+    height: 780,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition },
+  });
+  // On the Taskdesk network, attach X-Taskdesk-Net ONLY for this share's own origin (`<id>.share.localhost:<port>`),
+  // never for Taskdesk's main origin (`ORIGIN`), so the share page cannot reach Taskdesk's API or WebSocket.
+  if (MESH && shareUrl && !hookedSharePartitions.has(partition)) {
+    hookedSharePartitions.add(partition);
+    shareWin.webContents.session.webRequest.onBeforeSendHeaders((d, cb) =>
+      cb({ requestHeaders: mesh.withSecret(d.requestHeaders, d.url, shareUrl, meshNode?.secret) }),
+    );
+  }
+  void shareWin.loadURL(shareUrl ? `${shareUrl}/` : `${URL.replace(/\/$/, '')}/s/${shareId}/`);
+}
+
 async function openProtocol(url) {
   if (!url) return;
   console.log('[link]', url.split('?')[0]);
@@ -1797,6 +1849,12 @@ async function openProtocol(url) {
     } catch (err) {
       return void openSetup(null, { error: String(err?.message || err) });
     }
+  }
+  // taskdesk://share/<id>: open a network-only share link in its own isolated origin and session partition (#1240).
+  const shareMatch = /^taskdesk:\/\/share\/([a-f0-9]{12,32})\/?$/i.exec(url.trim());
+  if (shareMatch && URL) {
+    openShareWindow(shareMatch[1].toLowerCase());
+    return;
   }
   if (!mesh.looksLikeJoin(url)) return;
   // A link can come from anywhere (a web page, a mail): switching the app's server needs the person's own yes.
@@ -2274,7 +2332,18 @@ if (process.env.TASKDESK_SMOKE === '1') {
       clearInterval(check);
       clearTimeout(fail);
       const title = await win.webContents.executeJavaScript('document.title').catch(() => '');
-      console.log(`[smoke] ok: ${process.platform}, ${app.getVersion()}, page drawn (${drawn} chars, ${onStart ? 'start page' : `service${MESH ? ' over the Taskdesk network' : ''}`}, "${title}")`);
+      const shown = appVersion.readShown(app);
+      const pageVersion = onStart
+        ? ''
+        : await win.webContents
+            .executeJavaScript('window.taskdeskApp && window.taskdeskApp.appVersion ? window.taskdeskApp.appVersion().then((v) => (v && v.label) || "") : ""')
+            .catch(() => '');
+      if (wantService && pageVersion && pageVersion !== shown.label) {
+        console.log(`[smoke] version mismatch: page "${pageVersion}", app "${shown.label}"`);
+        app.exit(1);
+        return;
+      }
+      console.log(`[smoke] ok: ${process.platform}, ${app.getVersion()}, page drawn (${drawn} chars, ${onStart ? 'start page' : `service${MESH ? ' over the Taskdesk network' : ''}`}, "${title}")${pageVersion ? `, version "${pageVersion}"` : ''}`);
       app.exit(0);
     }, 500);
   });

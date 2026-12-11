@@ -95,6 +95,8 @@ struct TaskDetailView: View {
     @State private var voice = VoiceNote()
     /// Voice messages on their way (and unsent ones with Retry): they show in the chat like the outbox.
     @ObservedObject private var voiceOutbox = VoiceOutbox.shared
+    /// Dictated texts still being written down (DictationJobs): they survive leaving the task.
+    @ObservedObject private var dictationJobs = DictationJobs.shared
 
     init(taskId: String, close: @escaping () -> Void = {}, next: (() -> Void)? = nil, openTask: @escaping (String) -> Void = { _ in }) {
         self.taskId = taskId
@@ -123,7 +125,9 @@ struct TaskDetailView: View {
 
     /// Cards the person replied to on this iPhone: they leave the dock at once, before the Mac confirms, so the sent reply shows below them.
     @State private var repliedCards: Set<String> = []
-    private var openAsks: [ChatEvent] { let v = voiceAnswered; return events.filter { $0.kind == "ask" && $0.answered != true && !repliedCards.contains($0.id) && !v.contains($0.id) } }
+    private var openAsks: [ChatEvent] { let v = voiceAnswered; return events.filter { $0.kind == "ask" && $0.answered != true && !repliedCards.contains($0.id) && !v.contains($0.id) && shownToMe($0) } }
+    /// A Bot takeover offer shows only to the person it is offered to (Takeover.shown); every other card to everyone.
+    private func shownToMe(_ e: ChatEvent) -> Bool { e.proposal == nil || Takeover.shown(e.proposal, me: store.me?.person) }
     /// The open question cards a voice message on its way answers (web/dock.ts `voiceAnswered`): Taskdesk marks the card
     /// only when the transcript is ready, so until then it already counts as answered and moves into the chat above it.
     private var voiceAnswered: Set<String> {
@@ -248,6 +252,8 @@ struct TaskDetailView: View {
             // The step list's own tool calls: the steps line above the reply box shows them (Steps.swift).
             if e.kind == "tool", Plan.tools.contains(e.name ?? "") { continue }
             guard !pinned.contains(e.id), !(e.kind == "user" && e.by == "system"), e.kind != "status" else { continue }
+            // Someone else's Bot takeover offer: not even folded (the activity row says what happened).
+            if e.kind == "ask", !shownToMe(e) { continue }
             if e.kind == "tool", case let .tools(list)? = out.last {
                 out[out.count - 1] = .tools(list + [e])
             } else if e.kind == "ask", e.answered == true || repliedCards.contains(e.id) || byVoice.contains(e.id), (lastReply.map { $0 > i } ?? false) || !outbox.isEmpty || !myVoice.isEmpty {
@@ -701,7 +707,9 @@ struct TaskDetailView: View {
             }
             #endif
         }
-        .onDisappear { poll?.invalidate(); poll = nil }
+        .onDisappear { poll?.invalidate(); poll = nil; DictationJobs.shared.hide(taskId) }
+        // A dictated text that is ready goes into the box while it shows (else into the saved draft, DictationJobs).
+        .onAppear { DictationJobs.shared.show(taskId) { said in draft = LiveSpeech.join(draft, said) } }
         // Back in front (from the background or another app): the poll may have stopped or hung on the old network,
         // so it starts again and the chat loads at once (#1322).
         .onChange(of: phase) { _, p in
@@ -904,7 +912,8 @@ struct TaskDetailView: View {
                         pick: { i in pickOption(a, i) }, pickMany: { idx in pickOptions(a, idx) },
                         explain: { i in explain(a.id, i) },
                         remindOption: own ? { i in remindFrom(["askId": a.id, "option": i], at: a.options?[safe: i]?.at) } : nil,
-                        run: { i in try await runCommand(a, i) })
+                        run: { i in try await runCommand(a, i) },
+                        answer: { text in if send(text, askId: a.id, note: nil) { decided(tr("Sent")) } })
                 .id(a.id)
         } else if let p = dockProposal {
             SuggestBar(event: p) { i in pickProposal(p, i) }
@@ -1097,21 +1106,40 @@ struct TaskDetailView: View {
         VStack(spacing: 4) {
             if let error { Text(error).font(.caption).foregroundStyle(Palette.danger) }
             DictationStatus(dictation: dictation, quietWhileRecording: true)
+            DictationJobStatus(box: taskId)
             if let q = quote {
                 QuoteBlock(quote: q.quote, onTap: { showQuoted(q.quote, id: q.eventId) }, onRemove: { withAnimation(.snappy) { quote = nil } })
                     .padding(.horizontal, 4)
                     .transition(.opacity)
             }
-            // The files and the typed text stay in view while recording: they go with the voice reply.
+            // The files, typed text and live on-device dictation preview stay in view while recording and transcribing.
             AttachmentChips(files: files)
-            if voice.phase != .idle, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(draft)
-                    .font(.subheadline).foregroundStyle(Palette.ink)
+            let pendingPreview = dictationJobs.preview(taskId)
+            let liveNow = voice.phase != .idle ? dictation.live.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let livePreview = [pendingPreview, liveNow].filter { !$0.isEmpty }.joined(separator: " ")
+            let typedTrimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if voice.phase != .idle {
+                let previewText: Text = {
+                    if typedTrimmed.isEmpty && livePreview.isEmpty {
+                        return Text(placeholder).foregroundColor(Palette.inkFaint)
+                    }
+                    if typedTrimmed.isEmpty {
+                        return Text(livePreview).foregroundColor(Palette.inkFaint)
+                    }
+                    if livePreview.isEmpty {
+                        return Text(draft).foregroundColor(Palette.ink)
+                    }
+                    let sep = draft.last?.isWhitespace == true ? "" : " "
+                    return Text(draft).foregroundColor(Palette.ink) + Text(sep + livePreview).foregroundColor(Palette.inkFaint)
+                }()
+                previewText
+                    .font(.body)
                     .lineLimit(1 ... 4).truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .frame(minHeight: Composer.row)
+                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
                     .accessibilityLabel(tr("Typed text, sent with the voice reply"))
                     .transition(.opacity)
             }
@@ -1121,33 +1149,52 @@ struct TaskDetailView: View {
                     // sits in the bottom bar; archive and remind are in the top bar.
                     HStack(alignment: .bottom, spacing: 0) {
                         AttachButton(files: files, api: store.api, inField: true)
-                        TextField(placeholder, text: $draft, axis: .vertical)
-                            .lineLimit(1 ... 4)
-                            // Up to 4 lines always show before the box scrolls: the full card above gives way, not the box.
-                            .fixedSize(horizontal: false, vertical: true)
-                            .focused($focused)
-                            .pastesFiles(into: files, api: store.api, focused: focused)
-                            .padding(.trailing, 14).padding(.vertical, 12)
-                            .frame(minHeight: Composer.row) // one line: the same height as the buttons' row, so all centers line up
+                        VStack(alignment: .leading, spacing: 2) {
+                            ZStack(alignment: .topLeading) {
+                                if draft.isEmpty, !livePreview.isEmpty {
+                                    Text(livePreview)
+                                        .font(.body).foregroundStyle(Palette.inkFaint)
+                                        .lineLimit(1 ... 4).truncationMode(.head)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .allowsHitTesting(false)
+                                }
+                                TextField(livePreview.isEmpty ? placeholder : "", text: $draft, axis: .vertical)
+                                    .lineLimit(1 ... 4)
+                                    // Up to 4 lines always show before the box scrolls: the full card above gives way, not the box.
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .focused($focused)
+                                    .pastesFiles(into: files, api: store.api, focused: focused)
+                            }
+                            if !draft.isEmpty, !livePreview.isEmpty {
+                                Text(livePreview)
+                                    .font(.body).foregroundStyle(Palette.inkFaint)
+                                    .lineLimit(1 ... 4).truncationMode(.head)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.trailing, 14).padding(.vertical, 12)
+                        .frame(minHeight: Composer.row) // one line: the same height as the buttons' row, so all centers line up
                     }
                     .background(Palette.surface, in: RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
                 } else {
-                    // The I-beam: the text goes into the box to read and edit; the send button sends it.
-                    VoiceRecordingBar(voice: voice, dictation: dictation, edit: editVoice)
+                    // One pill: × · time · waveform · ✓. ✓ puts the text into the box to edit; while it is written
+                    // down ("Transcribing…" above the box), ↑ sends it once ready.
+                    VoiceRecordingBar(voice: voice, dictation: dictation, done: stopToBox)
                     .transition(.opacity)
                 }
                 // As in WhatsApp: the mic while no text is typed (attached files stay and go with the voice reply);
                 // the send button when there is something to send. Files alone: both, so they can go without a word.
                 let noText = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 // Voice input off (Settings › Behavior, the person's own): no mic, only the send button.
-                let mic = store.me?.micShown != false && (voice.phase == .locked || (noText && !sending && !dictation.busy))
+                // While a dictated text is still being written down, the send button shows: it sends it once ready.
+                // While recording, the pill's ✓ takes the mic's place.
+                let mic = store.me?.micShown != false && voice.phase == .idle && noText && !sending && !dictation.busy && !dictationJobs.working(taskId)
                 if mic {
-                    // While recording it is ↑: the voice message goes at once (sendVoice).
-                    VoiceMicButton(voice: voice, dictation: dictation, prepare: { focused = false; dictation.prefix = draft }, send: sendVoice, stop: editVoice)
+                    VoiceMicButton(voice: voice, dictation: dictation, prepare: { focused = false; dictation.prefix = draft }, stop: stopToBox)
                         .composerSlot()
                 }
-                if !mic || (!files.ready.isEmpty && voice.phase == .idle) {
+                if voice.phase == .idle && (!mic || !files.ready.isEmpty) {
                     Button {
                         if voice.phase == .locked { withAnimation { voice.reset() } }
                         Task { await sendDraft() }
@@ -1506,20 +1553,27 @@ struct TaskDetailView: View {
         outbox.removeAll { o in texts.contains(o.event.text ?? "") || (o.accepted && n > o.before) }
     }
 
-    /// "Edit as text" in the recording bar: the speech becomes text in the box, to read and edit before it is sent.
-    private func editVoice() {
-        withAnimation { voice.reset() }
-        Task { draft = dictation.boxText(await dictation.finish(api: store.api)) }
-    }
-
-    /// Send in the recording bar: the voice message goes at once, as in WhatsApp. The box empties, the bubble shows
-    /// in the chat, and the upload and the reply run in the background (VoiceOutbox); Taskdesk transcribes it and the
-    /// bubble shows the text when it is ready. Text typed before the recording goes along as the typed part, and so do
-    /// the ready attachments. Only silence: nothing is sent, the box keeps its text.
-    private func sendVoice() {
+    /// ✓ in the recording pill: the recording stops and its text comes into the box to edit (DictationJobs: it goes on
+    /// when the person leaves the task, and then waits in the task's saved draft).
+    private func stopToBox() {
         withAnimation { voice.reset() }
         guard let file = dictation.finishRecording() else { return }
-        let typed = dictation.prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = taskId
+        DictationJobs.shared.start(box: id, file: file, heard: dictation.lastHeard, before: draft, api: store.api) { said in
+            Drafts.set(id, LiveSpeech.join(Drafts.get(id), said))
+        }
+    }
+
+    /// Send while dictated text is still being written down (↑ in the recording bar, or the send button while
+    /// "Transcribing…"): the box goes now with the dictated text once it is ready. The chat shows the message at once
+    /// ("Transcribing…"); VoiceOutbox sends it in the background, so leaving the task loses nothing. Text typed in the
+    /// box and the ready attachments go along. Only silence: nothing is sent, the box keeps its text.
+    private func sendDictated() {
+        withAnimation { voice.reset() }
+        var recs = DictationJobs.shared.take(taskId).map { (file: $0.file, heard: $0.heard, voiceId: $0.voiceId) }
+        if dictation.state == .recording, let file = dictation.finishRecording() { recs.append((file, dictation.lastHeard, nil)) }
+        guard !recs.isEmpty else { return }
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let sentFiles = files.ready.map(\.id)
         // The quote goes first (Quotes.with), the files' list after the text.
         let text = files.compose(Quotes.with(typed, quote?.quote))
@@ -1532,16 +1586,21 @@ struct TaskDetailView: View {
         let askId = focusedAsk?.id
         let answers = [askId, dockDone?.id].compactMap { $0 }
         repliedCards.formUnion(answers)
-        voiceOutbox.send(taskId: taskId, file: file, typed: text, askId: askId, store: store) { message in
-            repliedCards.subtract(answers)
-            self.error = tr("Voice message not sent: {error}", ["error": message])
+        // Several recordings (rare): the typed text goes with the first, each its own message in order.
+        for (i, r) in recs.enumerated() {
+            voiceOutbox.send(taskId: taskId, file: r.file, typed: i == 0 ? text : "", askId: i == 0 ? askId : nil, store: store,
+                             asText: true, heard: r.heard, voiceId: r.voiceId) { message in
+                repliedCards.subtract(answers)
+                self.error = tr("Not sent: {error}", ["error": message])
+            }
         }
         if askId != nil { decided(tr("Sent")) }
     }
 
     /// Send while you dictate: first the full transcription and clean-up, then that text goes out (never the raw live text).
     private func sendDraft() async {
-        if dictation.state == .recording || dictation.busy {
+        if dictation.state == .recording || dictationJobs.working(taskId) { return sendDictated() }
+        if dictation.busy {
             sending = true
             let said = await dictation.finish(api: store.api)
             draft = dictation.boxText(said)
