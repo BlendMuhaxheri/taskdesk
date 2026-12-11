@@ -426,6 +426,8 @@ function flush(withTasks = true): boolean {
       broken.delete(taskId);
       unwritten.delete(taskId);
     }
+    // Keep the last snapshot until every event it depends on reaches its log.
+    if (eventWriteFailed) return false;
     if (tasksDirty && withTasks) {
       const started = performance.now();
       const disk = taskFile.build(tasks);
@@ -443,7 +445,6 @@ function flush(withTasks = true): boolean {
       tasksDirty = false;
       noteSave(built - started, performance.now() - built, disk.stringified);
     }
-    if (eventWriteFailed) return false;
     if (lastWriteError) console.error('store: writes work again');
     lastWriteError = '';
     return true;
