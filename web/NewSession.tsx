@@ -3,7 +3,7 @@ import { modKey } from './keys.ts';
 import { RefChips, useAttachments } from './Attach.tsx';
 import { dropRef, goneRefs, insertRef, plainRefs } from './imagerefs.ts';
 import { type ReactElement, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type GitInfo, type Task, type VoiceMeta } from './api.ts';
+import { api, type GitInfo, type SidebarProject, type Task, type VoiceMeta } from './api.ts';
 import { createModelFields, resolveSessionModel } from './defaultModel.ts';
 import { AUTO_PICK, isAutoPick, syncDefaultModel, useModels, type Pick } from './Models.tsx';
 import { ModelPicker, optionsOf } from './ModelPicker.tsx';
@@ -157,7 +157,7 @@ export type NewTask = {
 
 /** `developer` (web/features.ts): folders, branches and places show. Off: the agent picks the folder by itself and the
  *  chips are the person's projects (the sidebar's own folders) instead of folders on disk. */
-export function NewSession({ onCancel, onStart, error: startError, developer = true, projects = [], initialProject = null }: { onCancel: () => void; onStart: (n: NewTask) => void; error?: string | null; developer?: boolean; projects?: string[]; initialProject?: string | null }) {
+export function NewSession({ onCancel, onStart, error: startError, developer = true, projects = [], initialProject = null }: { onCancel: () => void; onStart: (n: NewTask) => void; error?: string | null; developer?: boolean; projects?: SidebarProject[]; initialProject?: string | null }) {
   const [prompt, setPrompt] = useState(() => read('new-draft') ?? '');
   // Every new task starts on "Automatic"; a folder picked here is for this task only.
   const [cwdPicked, setCwd] = useState(AUTO_FOLDER);
@@ -354,7 +354,8 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
     const pickedTraits = shownModel && !isAutoPick(shownModel) ? validTraits(optionsOf(models, providers, shownModel), traits ?? stickyTraits(shownModel)) : {};
     if (Object.keys(pickedTraits).length) Object.assign(modelFields, { traits: pickedTraits });
     const about = firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
-    const body = incognito ? { cwd: '', ...modelFields, incognito: true, id } : { cwd, ...modelFields, place: placeId, id, ...(cron ? { repeat: { cron, about }, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}) };
+    const projectId = projects.find((p) => p.name === project)?.id;
+    const body = incognito ? { cwd: '', ...modelFields, incognito: true, id } : { cwd, ...modelFields, place: placeId, id, ...(projectId ? { projectId } : {}), ...(cron ? { repeat: { cron, about }, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}) };
     setRepeat(REPEAT_OFF);
     files.clear();
     if (!incognito) {
@@ -480,7 +481,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
                 <I.tray />
                 <span>{tr('No project')}</span>
               </Chip>
-              {[...projects, ...(project && !projects.includes(project) ? [project] : [])].map((p) => (
+              {[...projects.map((p) => p.name), ...(project && !projects.some((p) => p.name === project) ? [project] : [])].map((p) => (
                 <Chip on={project === p} key={p} onClick={() => setProject(p)} data-tip={tr('Put the task into {project} in the sidebar', { project: p })}>
                   <I.folder />
                   <span>{p}</span>

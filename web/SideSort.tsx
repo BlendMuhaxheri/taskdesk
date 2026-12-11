@@ -3,11 +3,11 @@
 // add and remove right in the menu. A task goes into a folder with a right click on its row (FolderPick) or by dragging
 // it onto a folder's heading. Rules in web/sidesort.ts.
 import { useEffect, useRef, useState } from 'react';
-import type { Sidebar } from './api.ts';
+import type { Sidebar, SidebarProject } from './api.ts';
 import { I } from './icons.tsx';
 import { useT } from './i18n.ts';
-import { NO_FOLDER, addFolder, removeFolder } from './sidesort.ts';
-import { Menu, MenuSep } from './ui.tsx';
+import { NO_FOLDER, addFolder, removeFolder, updateProject } from './sidesort.ts';
+import { Button, Dialog, IconButton, Menu, MenuSep } from './ui.tsx';
 
 type Who = 'mine' | 'all';
 
@@ -28,6 +28,7 @@ export function SideSort({ sidebar, onChange, who, onWho, showWho, groups }: { s
   const tr = useT();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
+  const [editing, setEditing] = useState<SidebarProject | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useClose(open, ref, () => setOpen(false));
   const sort = sidebar.sort === 'groups' && groups < 2 ? 'list' : sidebar.sort;
@@ -72,10 +73,13 @@ export function SideSort({ sidebar, onChange, who, onWho, showWho, groups }: { s
           ))}
           {sidebar.sort === 'folders' && (
             <div className="side-sort-folders">
-              {sidebar.projects.map(({ name: f }) => (
-                <div className="side-sort-folder" key={f}>
-                  <span>{f}</span>
-                  <button type="button" className="icon-btn sm" aria-label={tr("Remove folder {name}", { name: f })} data-tip={tr("Remove the folder (its tasks stay)")} onClick={() => onChange(removeFolder(sidebar, f))}>
+              {sidebar.projects.map((p) => (
+                <div className="side-sort-folder" key={p.id}>
+                  <span>{p.name}</span>
+                  <IconButton size="sm" label={tr("Edit project {name}", { name: p.name })} onClick={() => { setOpen(false); setEditing(p); }}>
+                    <I.gear />
+                  </IconButton>
+                  <button type="button" className="icon-btn sm" aria-label={tr("Remove folder {name}", { name: p.name })} data-tip={tr("Remove the folder (its tasks stay)")} onClick={() => onChange(removeFolder(sidebar, p.name))}>
                     <I.close />
                   </button>
                 </div>
@@ -94,7 +98,40 @@ export function SideSort({ sidebar, onChange, who, onWho, showWho, groups }: { s
           )}
         </Menu>
       )}
+      {editing && (
+        <ProjectSettings project={editing} onClose={() => setEditing(null)} onSave={(cwd, instructions) => {
+          onChange(updateProject(sidebar, editing.id, cwd, instructions));
+          setEditing(null);
+        }} />
+      )}
     </div>
+  );
+}
+
+function ProjectSettings({ project, onClose, onSave }: { project: SidebarProject; onClose: () => void; onSave: (cwd: string, instructions: string) => void }) {
+  const tr = useT();
+  const [cwd, setCwd] = useState(project.cwd ?? '');
+  const [instructions, setInstructions] = useState(project.instructions ?? '');
+  return (
+    <Dialog className="sidebar-project-settings" onClose={onClose} onKeyDown={(e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
+    }}>
+      <h2>{tr("Edit project {name}", { name: project.name })}</h2>
+      <form onSubmit={(e) => { e.preventDefault(); onSave(cwd, instructions); }}>
+        <label>
+          <span>{tr("Default working folder")}</span>
+          <input className="plain" value={cwd} onChange={(e) => setCwd(e.target.value)} maxLength={1024} autoFocus />
+        </label>
+        <label>
+          <span>{tr("Project instructions")}</span>
+          <textarea className="plain" value={instructions} onChange={(e) => setInstructions(e.target.value)} maxLength={8000} rows={6} />
+        </label>
+        <div className="sidebar-project-settings-actions">
+          <Button onClick={onClose}>{tr("Cancel")}</Button>
+          <Button type="submit" variant="primary">{tr("Save")}</Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

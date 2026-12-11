@@ -6392,7 +6392,7 @@ export function App() {
             }}
             error={createError}
             developer={devOn}
-            projects={sidebarSort.projects.map((p) => p.name)}
+            projects={sidebarSort.projects}
             initialProject={newTaskProject}
             onStart={(n) => {
               const project = n.project;

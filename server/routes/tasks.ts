@@ -753,9 +753,16 @@ export function register(router: Router) {
           if (!body.cwd) body.cwd = fromTodo.from && fs.existsSync(fromTodo.from.cwd) ? fromTodo.from.cwd : AUTO_FOLDER;
         }
         const prompt = String(body.prompt ?? '').trim();
-        // cwd "auto": Taskdesk picks the folder after the task exists (it starts in the home folder until then).
-        const autoFolder = String(body.cwd ?? '').trim() === AUTO_FOLDER;
-        const cwd = autoFolder ? (me ? personHome(me) : os.homedir()) : expandHome(String(body.cwd ?? '').trim(), me ? personHome(me) : undefined);
+        const mayChooseProject = ctx.actor.kind !== 'agent' && !ctx.via && !body.incognito && !body.channel && !fromTodo;
+        const project = mayChooseProject && typeof body.projectId === 'string'
+          ? getSettings(ctx.person).sidebar.projects.find((p) => p.id === body.projectId)
+          : undefined;
+        if (mayChooseProject && body.projectId !== undefined && !project) return json(res, 400, { error: 'This project no longer exists.' });
+        // An explicit composer folder wins. A project folder replaces Automatic; otherwise Taskdesk picks as usual.
+        const requestedFolder = String(body.cwd ?? '').trim();
+        const folder = (!requestedFolder || requestedFolder === AUTO_FOLDER) && project?.cwd ? project.cwd : requestedFolder;
+        const autoFolder = folder === AUTO_FOLDER;
+        const cwd = autoFolder ? (me ? personHome(me) : os.homedir()) : expandHome(folder, me ? personHome(me) : undefined);
         // A voice message as the task (voice.ts): the task starts now, its text comes with the transcript.
         const voice = body.voice === undefined ? null : voiceOf(body.voice, ctx.person);
         if (body.voice !== undefined && !voice) return json(res, 400, { error: 'This recording is not here (record it again).' });
@@ -817,7 +824,7 @@ export function register(router: Router) {
         if (again) return again.prompt === prompt && again.owner === origin(ctx).owner ? json(res, 200, again) : json(res, 409, { error: 'This task id is taken.' });
         // The WhatsApp chat (whatsapp.ts) starts its task here too: it is marked, so the agent knows where it writes.
         const channel = body.channel === 'whatsapp' ? ({ channel: 'whatsapp', title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 60) : 'WhatsApp' } as const) : {};
-        const task = createTask({ id: asked, prompt, cwd, provider, model, traits, ...(auto ? { route: { pick: 'pending' } as const } : {}), ...(place === AUTO ? {} : { place }), ...(voice && !prompt ? { title: VOICE_TITLE } : {}), ...(fromTodo ? { title: fromTodo.todo.text.slice(0, 90) } : {}), ...channel, ...origin(ctx) });
+        const task = createTask({ id: asked, prompt, cwd, provider, model, traits, ...(project ? { project: { id: project.id, owner: ctx.person } } : {}), ...(auto ? { route: { pick: 'pending' } as const } : {}), ...(place === AUTO ? {} : { place }), ...(voice && !prompt ? { title: VOICE_TITLE } : {}), ...(fromTodo ? { title: fromTodo.todo.text.slice(0, 90) } : {}), ...channel, ...origin(ctx) });
         // A task that runs in a git folder turns Developer on for its person (web/features.ts); off the request's path.
         if (!body.channel) void gitInfoAs(task.owner ? getPerson(task.owner) : undefined, task.cwd).then((g) => g.branch && noteGitFolder(task.owner ?? null), () => {});
         if (fromTodo) {

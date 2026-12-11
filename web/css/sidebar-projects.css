@@ -3,3 +3,7 @@
 .side-project-toggle { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; border: 0; background: none; cursor: pointer; }
 .side-project-toggle svg { flex: none; }
 .side-project-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-project-settings form, .sidebar-project-settings label { display: grid; gap: 8px; }
+.sidebar-project-settings form { gap: 12px; }
+.sidebar-project-settings textarea { resize: vertical; }
+.sidebar-project-settings-actions { display: flex; justify-content: flex-end; gap: 8px; }

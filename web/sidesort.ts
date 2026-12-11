@@ -1,7 +1,7 @@
 // How the sidebar lists tasks (the filter menu next to Needs you / Working / Archive, web/SideSort.tsx): one list
 // (the default), by group (Personal and the companies of the To-dos page) or by the person's own folders.
 // Pure, tested in web/sidesort.test.ts.
-import type { Sidebar } from './api.ts';
+import type { Sidebar, SidebarProject } from './api.ts';
 
 export const DEFAULT_SIDEBAR: Sidebar = { sort: 'list', projects: [], taskProjects: {} };
 /** The heading of the tasks in no folder of the person's own. */
@@ -24,7 +24,7 @@ export function sidebarOf(value: unknown): Sidebar {
     // A stable ID until the upgraded settings are saved, even if two windows read the old file.
     const id = legacy ? `legacy-${Array.from(name, (c) => c.codePointAt(0)!.toString(16)).join('-')}` : entry.id;
     if (typeof id !== 'string' || !/^[\w-]{1,300}$/.test(id) || projects.some((p) => p.id === id)) continue;
-    projects.push({ id, name });
+    projects.push(cleanProject({ id, name, cwd: entry.cwd, instructions: entry.instructions }));
     if (projects.length === 50) break;
   }
   const taskProjects: Record<string, string> = {};
@@ -36,6 +36,16 @@ export function sidebarOf(value: unknown): Sidebar {
     }
   }
   return { sort, projects, taskProjects };
+}
+
+function cleanProject({ id, name, cwd, instructions }: SidebarProject): SidebarProject {
+  const folder = typeof cwd === 'string' && !/[\x00-\x1f\x7f]/.test(cwd) ? cwd.trim().slice(0, 1024) : '';
+  const note = typeof instructions === 'string' ? instructions.trim().slice(0, 8000) : '';
+  return { id, name, ...(folder ? { cwd: folder } : {}), ...(note ? { instructions: note } : {}) };
+}
+
+export function updateProject(sidebar: Sidebar, id: string, cwd: string, instructions: string): Sidebar {
+  return { ...sidebar, projects: sidebar.projects.map((p) => p.id === id ? cleanProject({ ...p, cwd, instructions }) : p) };
 }
 
 /** The list in its sections: rows in the order of the sections, each section keeps the list's own order. `head` is
