@@ -113,7 +113,7 @@ import { GROUPINGS, ORDER_FIELDS, WHO } from "./issues.ts";
 import { FolderPick, SideSort } from "./SideSort.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
 import { boldRow, isUnread } from "./unread.ts";
-import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, sectionize, sidebarOf } from "./sidesort.ts";
+import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, sectionize, sidebarEntries, sidebarOf } from "./sidesort.ts";
 import { IssuesPage, TODOS_DISPLAY, TODOS_GROUP, TODOS_ORDER, TODOS_WHO } from "./Issues.tsx";
 import { Badge as InboxBadge, INBOX_EVENT, InboxList, InboxNoSession, InboxThreadPane, useInbox } from "./InboxPage.tsx";
 import { needsCount as inboxNeeds } from "./inbox-rules.ts";
@@ -2656,21 +2656,32 @@ export function App() {
     if (at > 0 && out.slice(0, at).some(({ t }) => !isPinned(t, pinWho())) && (out[at].head === null || out[at].head === REST_HEAD)) out[at] = { ...out[at], head: WORKING_HEAD };
     return out;
   }, [list, tab, workingTab, now, sidebarSort, groupOfTask, issueGroups]);
-  // Right-hand columns of the rows: the Bot tag, then the run time. A column exists for every row once any row in the list needs it, so tags and times form straight lines.
-  const anyTimerRow = sections.some(({ t }) => !!(t.busy && t.turnStartedAt && !t.placeWait));
   const folderSort = sidebarSort.sort === "folders" && sidebarSort.projects.length > 0;
+  const [collapsedProjects, setCollapsedProjects] = useState<ReadonlySet<string>>(() => new Set());
+  const searchingProjects = Boolean(query.trim());
+  const sidebarRows = useMemo(() => sidebarEntries(
+    sections,
+    folderSort ? sidebarSort.projects : [],
+    searchingProjects ? new Set() : collapsedProjects,
+    tab === "input" && !searchingProjects,
+  ), [sections, folderSort, sidebarSort.projects, collapsedProjects, searchingProjects, tab]);
+  const visibleRows = useMemo(() => folderSort
+    ? sidebarRows.flatMap((row) => "task" in row ? [row.task] : [])
+    : list, [folderSort, sidebarRows, list]);
+  // Right-hand columns of the rows line up even when some project groups are collapsed.
+  const anyTimerRow = visibleRows.some((t) => !!(t.busy && t.turnStartedAt && !t.placeWait));
 
   useEffect(() => {
     if (!loaded) return; // keep the saved selection until the tasks are there
-    const i = list.findIndex((t) => t.id === rowSel);
+    const i = visibleRows.findIndex((t) => t.id === rowSel);
     if (i !== -1) {
       lastIndex.current = i;
       return;
     }
     if (selected && tasksAll.some((t) => t.id === selected)) return;
-    const next = list[Math.min(lastIndex.current, list.length - 1)];
+    const next = visibleRows[Math.min(lastIndex.current, visibleRows.length - 1)];
     setSelected(next?.id ?? null);
-  }, [list, selected, rowSel, tasksAll, loaded]);
+  }, [visibleRows, selected, rowSel, tasksAll, loaded]);
 
   // Keep the selected row in view: after a reload (it may be far down the list) and when j/k or the arrow keys
   // move the selection past the visible part of the list.
@@ -2778,18 +2789,18 @@ export function App() {
   // J/K skip it).
   const move = useCallback(
     (delta: number) => {
-      if (!list.length) return;
+      if (!visibleRows.length) return;
       // Just answered in Active: the task moved down into Working; J/K go on through Needs you from where it was.
       if (tab === "input" && !workingTab && rowSel && rowSel === leftId && leftAt.current >= 0) {
-        const t = stepFromLeft(list, rowSel, leftAt.current, delta, (x) => viewOf(x, now) === "input");
+        const t = stepFromLeft(visibleRows, rowSel, leftAt.current, delta, (x) => viewOf(x, now) === "input");
         if (t) setSelected(chatOf(t.id));
         return;
       }
-      const i = list.findIndex((t) => t.id === rowSel);
+      const i = visibleRows.findIndex((t) => t.id === rowSel);
       const from = i === -1 ? lastIndex.current - (delta > 0 ? 1 : 0) : i;
       // Wrap around: j on the last task goes to the first, k on the first to the last.
-      const n = list.length;
-      const at = (j: number) => list[((j % n) + n) % n];
+      const n = visibleRows.length;
+      const at = (j: number) => visibleRows[((j % n) + n) % n];
       if (tab === "input") {
         for (let s = 1; s <= n; s++) {
           const t = at(from + delta * s);
@@ -2800,7 +2811,7 @@ export function App() {
       }
       setSelected(chatOf(at(from + delta).id));
     },
-    [list, rowSel, tab, workingTab, now, chatOf, leftId],
+    [visibleRows, rowSel, tab, workingTab, now, chatOf, leftId],
   );
   // The next task that needs the person, for the "Next" button: below the open one first, then above it.
   const nextInput = useMemo(() => {
@@ -2808,14 +2819,14 @@ export function App() {
     if (!others.length) return null;
     if (tab !== "input")
       return { task: others[0], keys: "⌘1", left: others.length };
-    const i = list.findIndex((t) => t.id === selected);
+    const i = visibleRows.findIndex((t) => t.id === selected);
     const isInput = (t: Task) =>
       t.id !== selected && viewOf(t, now) === "input";
-    const after = list.slice(i + 1).find(isInput);
-    const before = list.slice(0, Math.max(i, 0)).reverse().find(isInput);
+    const after = visibleRows.slice(i + 1).find(isInput);
+    const before = visibleRows.slice(0, Math.max(i, 0)).reverse().find(isInput);
     const t = after ?? before;
     return t ? { task: t, keys: after ? "J" : "K", left: others.length } : null;
-  }, [byTab, list, selected, tab, now]);
+  }, [byTab, visibleRows, selected, tab, now]);
   const goNextInput = useCallback(() => {
     if (!nextInput) return;
     if (tab !== "input") setTab("input");
@@ -2952,8 +2963,8 @@ export function App() {
   // After a decision (an option, a next step, a proposal, Archive, a reminder) the task stays open. A toast says what
   // happened, with Undo (Z) where it can be taken back and "Next task" (→) for the task in Needs you that waits longest.
   // Only a task that is put away (`away`: Archive, a merge, a reminder) moves on to that task at once, with autoNext on.
-  const listRef = useRef(list);
-  listRef.current = list;
+  const listRef = useRef(visibleRows);
+  listRef.current = visibleRows;
   const decided = useCallback((from: Task, what: string, undoable: boolean, away = false, keepBox = false) => {
     // The task is decided: the reply box lets go, so the keys are shortcuts again (→ Next task, Z Undo) without esc.
     // Not after a typed reply (`keepBox`): the cursor stays in the box for the next message, like a chat app.
@@ -2993,12 +3004,12 @@ export function App() {
       return;
     }
     // Unarchive: go on to its neighbour in Archive.
-    const i = list.findIndex((t) => t.id === task.id);
-    const next = list[i + 1] ?? list[i - 1];
+    const i = visibleRows.findIndex((t) => t.id === task.id);
+    const next = visibleRows[i + 1] ?? visibleRows[i - 1];
     setSelected(next?.id ?? null);
     flash(tr("Moved back to Needs you"), { undo: true });
     await mutate(task.id, patches.unarchive(), () => api.action(task.id, "unarchive")).catch((e) => flash((e as Error).message));
-  }, [task, mainTask, list, flash, remember, mutate, denied, decided]);
+  }, [task, mainTask, visibleRows, flash, remember, mutate, denied, decided]);
   // Unread (web/unread.ts): opening a task with news marks it read for this person; the row menu can mark it unread again.
   const markSeen = useCallback((id: string, unread = false) => {
     const who = pinWho();
@@ -6058,12 +6069,69 @@ export function App() {
               <div />
               <div />
             </div>
-          ) : list.length === 0 ? (
+          ) : sidebarRows.length === 0 ? (
             <Empty className="side-empty">
               {query ? tr("No task here matches “{q}”.", { q: query.trim() }) : tr(EMPTY[tab][0])}
             </Empty>
           ) : (
-            sections.map(({ t, head }) => {
+            sidebarRows.map((row) => {
+              if ("head" in row) {
+                const { head, projectId } = row;
+                if (head === PINNED_HEAD || head === REST_HEAD || head === WORKING_HEAD) {
+                  return <div key={head} className="side-group">{tr(head === PINNED_HEAD ? "Pinned" : head === WORKING_HEAD ? "Working" : "Tasks")}</div>;
+                }
+                const collapsed = Boolean(projectId && !searchingProjects && collapsedProjects.has(projectId));
+                return (
+                  <div
+                    key={projectId ?? head}
+                    className={`side-group ${dropOn === head ? "drop" : ""}`}
+                    onDragOver={folderSort ? (e) => (e.preventDefault(), setDropOn(head)) : undefined}
+                    onDragLeave={folderSort ? () => setDropOn(null) : undefined}
+                    onDrop={folderSort ? (e) => {
+                      e.preventDefault();
+                      setDropOn(null);
+                      const id = e.dataTransfer.getData("text/x-taskdesk-task");
+                      if (id) saveSidebar(moveToFolder(sidebarSort, id, head === NO_FOLDER ? null : head));
+                    } : undefined}
+                  >
+                    {projectId ? (
+                      <>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="side-project-toggle"
+                          aria-expanded={!collapsed}
+                          disabled={searchingProjects}
+                          onKeyDown={(e) => { if (e.key === "Enter") e.stopPropagation(); }}
+                          onClick={() => setCollapsedProjects((current) => {
+                            const next = new Set(current);
+                            if (next.has(projectId)) next.delete(projectId);
+                            else next.add(projectId);
+                            return next;
+                          })}
+                        >
+                          {collapsed ? <I.chevron /> : <I.chevronDown />}
+                          <span>{head}</span>
+                        </Button>
+                        <IconButton
+                          size="sm"
+                          className="side-project-new"
+                          label={tr("New task in {project}", { project: head })}
+                          onKeyDown={(e) => { if (e.key === "Enter") e.stopPropagation(); }}
+                          onClick={() => {
+                            setNewTaskProject(head);
+                            setCreateError(null);
+                            setCreating(true);
+                          }}
+                        >
+                          <I.plus />
+                        </IconButton>
+                      </>
+                    ) : head}
+                  </div>
+                );
+              }
+              const t = row.task;
               const v = viewOf(t, now);
               const run = nextRun(t);
               const theirs = mp && !isMine(t);
@@ -6073,42 +6141,8 @@ export function App() {
               // A Bot's row always carries the Bot's name (its tasks' own titles change with each wake-up).
               const title = t.bot?.name?.trim() || (face && shown.title.startsWith(face) ? shown.title.slice(face.length).trim() : shown.title);
               return (
-                <Fragment key={t.id}>
-                {head && (head === PINNED_HEAD || head === REST_HEAD || head === WORKING_HEAD) && <div className="side-group">{tr(head === PINNED_HEAD ? "Pinned" : head === WORKING_HEAD ? "Working" : "Tasks")}</div>}
-                {head && head !== PINNED_HEAD && head !== REST_HEAD && head !== WORKING_HEAD && (
-                  <div
-                    className={`side-group ${dropOn === head ? "drop" : ""}`}
-                    onDragOver={folderSort ? (e) => (e.preventDefault(), setDropOn(head)) : undefined}
-                    onDragLeave={folderSort ? () => setDropOn(null) : undefined}
-                    onDrop={
-                      folderSort
-                        ? (e) => {
-                            e.preventDefault();
-                            setDropOn(null);
-                            const id = e.dataTransfer.getData("text/x-taskdesk-task");
-                            if (id) saveSidebar(moveToFolder(sidebarSort, id, head === NO_FOLDER ? null : head));
-                          }
-                        : undefined
-                    }
-                  >
-                    {head}
-                    {folderSort && head !== NO_FOLDER && (
-                      <IconButton
-                        size="sm"
-                        className="side-project-new"
-                        label={tr("New task in {project}", { project: head })}
-                        onClick={() => {
-                          setNewTaskProject(head);
-                          setCreateError(null);
-                          setCreating(true);
-                        }}
-                      >
-                        <I.plus />
-                      </IconButton>
-                    )}
-                  </div>
-                )}
                 <button
+                  key={t.id}
                   type="button"
                   draggable={folderSort || undefined}
                   onDragStart={folderSort ? (e) => e.dataTransfer.setData("text/x-taskdesk-task", t.id) : undefined}
@@ -6209,7 +6243,6 @@ export function App() {
                     </span>
                   )}
                 </button>
-                </Fragment>
               );
             })
           )}

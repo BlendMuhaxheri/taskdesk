@@ -90,3 +90,33 @@ export function removeFolder(sidebar: Sidebar, name: string): Sidebar {
   const taskProjects = Object.fromEntries(Object.entries(sidebar.taskProjects).filter(([, id]) => id !== project.id));
   return { ...sidebar, projects: sidebar.projects.filter((p) => p.id !== project.id), taskProjects };
 }
+
+/** Keeps headers for collapsed projects and optionally shows empty projects in their saved order. */
+export function sidebarEntries<T>(
+  rows: { t: T; head: string | null }[],
+  projects: Sidebar['projects'],
+  collapsed: ReadonlySet<string>,
+  showEmpty: boolean,
+): ({ head: string; projectId?: string } | { task: T })[] {
+  const groups: { head: string | null; tasks: T[] }[] = [];
+  for (const { t, head } of rows) {
+    if (head !== null || !groups.length) groups.push({ head, tasks: [] });
+    groups.at(-1)!.tasks.push(t);
+  }
+  if (projects.length) {
+    const names = new Set(projects.map((p) => p.name));
+    const start = groups.findIndex((g) => g.head === NO_FOLDER || (g.head !== null && names.has(g.head)));
+    const byName = new Map(groups.map((g) => [g.head, g]));
+    const ordered = projects.flatMap(({ name }) => byName.get(name) ?? (showEmpty ? [{ head: name, tasks: [] }] : []));
+    const others = groups.filter((g) => g.head === null || !names.has(g.head));
+    others.splice(start < 0 ? others.length : start, 0, ...ordered);
+    groups.splice(0, groups.length, ...others);
+  }
+  const entries: ({ head: string; projectId?: string } | { task: T })[] = [];
+  for (const group of groups) {
+    const project = projects.find((p) => p.name === group.head);
+    if (group.head !== null) entries.push({ head: group.head, ...(project ? { projectId: project.id } : {}) });
+    if (!project || !collapsed.has(project.id)) entries.push(...group.tasks.map((task) => ({ task })));
+  }
+  return entries;
+}

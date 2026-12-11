@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Sidebar } from './api.ts';
-import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, removeFolder, sectionize, sidebarOf } from './sidesort.ts';
+import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, removeFolder, sectionize, sidebarEntries, sidebarOf } from './sidesort.ts';
+import { PINNED_HEAD } from './pins.ts';
 
 const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
 const groups: Record<string, string> = { a: 'Work', b: 'Personal', c: 'Work', d: 'Personal' };
@@ -53,4 +54,19 @@ test('saved folders migrate to ordered projects with stable memberships', () => 
   assert.deepEqual(sidebar.taskProjects, { a: sidebar.projects[1].id, b: sidebar.projects[0].id });
   assert.deepEqual(sidebarOf(old), sidebar);
   assert.deepEqual(sidebarOf(JSON.parse(JSON.stringify(sidebar))), sidebar);
+});
+
+test('project headings stay in order and collapsed chats are excluded from the visible rows', () => {
+  const projects = [{ id: 'empty', name: 'Empty' }, { id: 'launch', name: 'Launch' }];
+  const rows = [{ t: 'pinned', head: PINNED_HEAD }, { t: 'hidden', head: 'Launch' }, { t: 'ungrouped', head: NO_FOLDER }];
+  assert.deepEqual(sidebarEntries(rows, projects, new Set(['launch']), true), [
+    { head: PINNED_HEAD }, { task: 'pinned' },
+    { head: 'Empty', projectId: 'empty' }, { head: 'Launch', projectId: 'launch' },
+    { head: NO_FOLDER }, { task: 'ungrouped' },
+  ]);
+  assert.deepEqual(sidebarEntries(rows, projects, new Set(), false), [
+    { head: PINNED_HEAD }, { task: 'pinned' },
+    { head: 'Launch', projectId: 'launch' }, { task: 'hidden' },
+    { head: NO_FOLDER }, { task: 'ungrouped' },
+  ]);
 });
