@@ -409,12 +409,20 @@ export const writeProblem = () => lastWriteError || null;
 /** Writes what is still unsaved; true when everything is on disk. `withTasks: false`: only the event lines (an event
  *  append), tasks.json waits for save()'s timer, so a busy turn does not rewrite the whole task list per event. */
 function flush(withTasks = true): boolean {
+  let eventWriteFailed = false;
   try {
     for (const [taskId, lines] of unwritten) {
       // A failed append may have left half a line: start on a new line, the loader skips the broken one.
       const text = broken.has(taskId) ? `\n${lines}` : lines;
       broken.add(taskId);
-      fs.appendFileSync(eventsFile(taskId), text);
+      try {
+        fs.appendFileSync(eventsFile(taskId), text);
+      } catch (e) {
+        // Keep this chat's lines queued while the other chats write to their own files.
+        if (!eventWriteFailed) writeFailed(e);
+        eventWriteFailed = true;
+        continue;
+      }
       broken.delete(taskId);
       unwritten.delete(taskId);
     }
@@ -435,6 +443,7 @@ function flush(withTasks = true): boolean {
       tasksDirty = false;
       noteSave(built - started, performance.now() - built, disk.stringified);
     }
+    if (eventWriteFailed) return false;
     if (lastWriteError) console.error('store: writes work again');
     lastWriteError = '';
     return true;
