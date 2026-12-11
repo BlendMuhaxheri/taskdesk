@@ -72,7 +72,7 @@ export function SideSort({ sidebar, onChange, who, onWho, showWho, groups }: { s
           ))}
           {sidebar.sort === 'folders' && (
             <div className="side-sort-folders">
-              {sidebar.folders.map((f) => (
+              {sidebar.projects.map(({ name: f }) => (
                 <div className="side-sort-folder" key={f}>
                   <span>{f}</span>
                   <button type="button" className="icon-btn sm" aria-label={tr("Remove folder {name}", { name: f })} data-tip={tr("Remove the folder (its tasks stay)")} onClick={() => onChange(removeFolder(sidebar, f))}>
@@ -103,11 +103,11 @@ export function FolderPick({ at, sidebar, taskId, onMove, onClose }: { at: { x: 
   const tr = useT();
   const ref = useRef<HTMLDivElement>(null);
   useClose(true, ref, onClose);
-  const cur = sidebar.taskFolders[taskId] ?? null;
+  const cur = sidebar.projects.find((p) => p.id === sidebar.taskProjects[taskId])?.name ?? null;
   return (
     <Menu className="side-sort-menu fixed" ref={ref} style={{ left: at.x, top: at.y }}>
       <div className="menu-label">{tr("Move to folder")}</div>
-      {[...sidebar.folders, null].map((f) => (
+      {[...sidebar.projects.map((p) => p.name), null].map((f) => (
         <button type="button" key={f ?? ''} role="menuitemradio" aria-checked={cur === f} className={cur === f ? 'on' : ''} onClick={() => (onMove(f), onClose())}>
           <I.folder />
           <span>{f ?? tr(NO_FOLDER)}</span>

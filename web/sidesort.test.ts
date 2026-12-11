@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Sidebar } from './api.ts';
-import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, removeFolder, sectionize } from './sidesort.ts';
+import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, removeFolder, sectionize, sidebarOf } from './sidesort.ts';
 
 const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
 const groups: Record<string, string> = { a: 'Work', b: 'Personal', c: 'Work', d: 'Personal' };
@@ -27,21 +27,30 @@ test('folders: own folders first, the rest under No folder', () => {
   s = moveToFolder(moveToFolder(s, 'c', 'Launch'), 'b', 'Later');
   assert.deepEqual(heads(sectionize(list, s, () => '', [])), ['[Launch] c', '[Later] b', `[${NO_FOLDER}] a`, 'd']);
   s = removeFolder(s, 'Launch');
-  assert.deepEqual(s.taskFolders, { b: 'Later' });
+  assert.deepEqual(s.taskProjects, { b: s.projects[0].id });
   assert.deepEqual(heads(sectionize(list, s, () => '', [])), ['[Later] b', `[${NO_FOLDER}] a`, 'c', 'd']);
 });
 
 test('folders: no duplicates, unknown folder ignored, null moves out', () => {
   let s = addFolder(addFolder(DEFAULT_SIDEBAR, 'X'), 'X');
-  assert.deepEqual(s.folders, ['X']);
+  assert.deepEqual(s.projects.map((p) => p.name), ['X']);
   assert.equal(addFolder(s, NO_FOLDER), s);
   s = moveToFolder(s, 'a', 'Nope');
-  assert.deepEqual(s.taskFolders, {});
+  assert.deepEqual(s.taskProjects, {});
   s = moveToFolder(moveToFolder(s, 'a', 'X'), 'a', null);
-  assert.deepEqual(s.taskFolders, {});
+  assert.deepEqual(s.taskProjects, {});
 });
 
 test('groups: a task in no group goes last, under No group', () => {
   const r = sectionize(list, { ...DEFAULT_SIDEBAR, sort: 'groups' }, (t) => (t.id === 'a' ? '' : groups[t.id]), ['Personal', 'Work']);
   assert.deepEqual(heads(r), ['[Personal] b', 'd', '[Work] c', '[No group] a']);
+});
+
+test('saved folders migrate to ordered projects with stable memberships', () => {
+  const old = { sort: 'folders', folders: ['Launch', 'Überblick'], taskFolders: { a: 'Überblick', b: 'Launch', c: 'missing' } };
+  const sidebar = sidebarOf(old);
+  assert.deepEqual(sidebar.projects.map((p) => p.name), old.folders);
+  assert.deepEqual(sidebar.taskProjects, { a: sidebar.projects[1].id, b: sidebar.projects[0].id });
+  assert.deepEqual(sidebarOf(old), sidebar);
+  assert.deepEqual(sidebarOf(JSON.parse(JSON.stringify(sidebar))), sidebar);
 });

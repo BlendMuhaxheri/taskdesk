@@ -113,7 +113,7 @@ import { GROUPINGS, ORDER_FIELDS, WHO } from "./issues.ts";
 import { FolderPick, SideSort } from "./SideSort.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
 import { boldRow, isUnread } from "./unread.ts";
-import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, sectionize } from "./sidesort.ts";
+import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, sectionize, sidebarOf } from "./sidesort.ts";
 import { IssuesPage, TODOS_DISPLAY, TODOS_GROUP, TODOS_ORDER, TODOS_WHO } from "./Issues.tsx";
 import { Badge as InboxBadge, INBOX_EVENT, InboxList, InboxNoSession, InboxThreadPane, useInbox } from "./InboxPage.tsx";
 import { needsCount as inboxNeeds } from "./inbox-rules.ts";
@@ -440,6 +440,10 @@ export function App() {
   const [streams, setStreams] = useState<Record<string, string>>({});
   const [info, setInfo] = useState<Record<string, GitInfo>>({});
   const [creating, setCreating] = useState(false);
+  const [newTaskProject, setNewTaskProject] = useState<string | null>(null);
+  useEffect(() => {
+    if (!creating) setNewTaskProject(null);
+  }, [creating]);
   // A new task whose create failed in the background: the composer opens again with the draft and this error.
   const [createError, setCreateError] = useState<string | null>(null);
   const [help, setHelp] = useState(false);
@@ -815,7 +819,7 @@ export function App() {
         setKeepAwake(s.keepAwake);
         setAwakeFor({ awakeServer: s.awakeServer !== false, awakeComputerUse: s.awakeComputerUse !== false });
         setOnlyMine(!!s.onlyMine);
-        setSidebarSort(s.sidebar ?? DEFAULT_SIDEBAR);
+        setSidebarSort(sidebarOf(s.sidebar));
         setSameTask(!!s.sameTask);
         setQuietFyi(s.quietFyi !== false);
         setSmartOrder(!!s.smartOrder);
@@ -1430,7 +1434,7 @@ export function App() {
   }, [flash]);
   // New task: it shows, opens and has its message at once; the service makes it in the background (instant UI).
   const startTask = useCallback(
-    ({ task: t, text, create, voice }: NewTask) => {
+    ({ task: t, text, create, voice, project }: NewTask) => {
       setCreating(false);
       setCreateError(null);
       setEvents((all) => (all[t.id] ? all : { ...all, [t.id]: [] }));
@@ -1465,9 +1469,11 @@ export function App() {
         } catch {
           // storage blocked
         }
+        setNewTaskProject(project ?? null);
         setCreateError(e.message);
         setCreating(true);
       });
+      return made;
     },
     [sendNow, addNow, forgetUnsent],
   );
@@ -2629,6 +2635,7 @@ export function App() {
     (s: Sidebar) => {
       const was = sidebarRef.current;
       record(tr("Changed how the sidebar sorts"), () => saveSidebarRef.current(was));
+      sidebarRef.current = s;
       setSidebarSort(s);
       api.saveSettings({ sidebar: s }).catch(() => flash(tr("Could not save how the sidebar sorts.")));
     },
@@ -2651,7 +2658,7 @@ export function App() {
   }, [list, tab, workingTab, now, sidebarSort, groupOfTask, issueGroups]);
   // Right-hand columns of the rows: the Bot tag, then the run time. A column exists for every row once any row in the list needs it, so tags and times form straight lines.
   const anyTimerRow = sections.some(({ t }) => !!(t.busy && t.turnStartedAt && !t.placeWait));
-  const folderSort = sidebarSort.sort === "folders" && sidebarSort.folders.length > 0;
+  const folderSort = sidebarSort.sort === "folders" && sidebarSort.projects.length > 0;
 
   useEffect(() => {
     if (!loaded) return; // keep the saved selection until the tasks are there
@@ -6085,6 +6092,20 @@ export function App() {
                     }
                   >
                     {head}
+                    {folderSort && head !== NO_FOLDER && (
+                      <IconButton
+                        size="sm"
+                        className="side-project-new"
+                        label={tr("New task in {project}", { project: head })}
+                        onClick={() => {
+                          setNewTaskProject(head);
+                          setCreateError(null);
+                          setCreating(true);
+                        }}
+                      >
+                        <I.plus />
+                      </IconButton>
+                    )}
                   </div>
                 )}
                 <button
@@ -6338,14 +6359,16 @@ export function App() {
             }}
             error={createError}
             developer={devOn}
-            projects={sidebarSort.folders}
+            projects={sidebarSort.projects.map((p) => p.name)}
+            initialProject={newTaskProject}
             onStart={(n) => {
-              startTask(n);
-              // Developer off: the picked project is a sidebar folder; a new one is made, and the list shows folders.
-              if (n.project) {
-                const withIt = addFolder(sidebarSort, n.project);
-                saveSidebar({ ...moveToFolder(withIt, n.task.id, n.project), sort: withIt.folders.length > sidebarSort.folders.length && sidebarSort.sort === "list" ? "folders" : sidebarSort.sort });
-              }
+              const project = n.project;
+              void startTask(n).then(() => {
+                if (!project) return;
+                const current = sidebarRef.current;
+                const withIt = addFolder(current, project);
+                saveSidebar({ ...moveToFolder(withIt, n.task.id, project), sort: withIt.projects.length > current.projects.length && current.sort === "list" ? "folders" : current.sort });
+              }, () => {});
             }}
           />
           </>

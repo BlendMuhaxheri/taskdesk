@@ -3,11 +3,40 @@
 // Pure, tested in web/sidesort.test.ts.
 import type { Sidebar } from './api.ts';
 
-export const DEFAULT_SIDEBAR: Sidebar = { sort: 'list', folders: [], taskFolders: {} };
+export const DEFAULT_SIDEBAR: Sidebar = { sort: 'list', projects: [], taskProjects: {} };
 /** The heading of the tasks in no folder of the person's own. */
 export const NO_FOLDER = 'No folder';
 /** The heading of the tasks in none of the groups. */
 export const NO_GROUP = 'No group';
+
+/** Reads saved projects, or upgrades a sidebar with name-based folders and task assignments. */
+export function sidebarOf(value: unknown): Sidebar {
+  const saved = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const sort = saved.sort === 'groups' || saved.sort === 'folders' ? saved.sort : 'list';
+  const legacy = !Array.isArray(saved.projects);
+  const entries = Array.isArray(saved.projects) ? saved.projects
+    : Array.isArray(saved.folders) ? saved.folders.map((name) => ({ name })) : [];
+  const projects: Sidebar['projects'] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry.name !== 'string') continue;
+    const name: string = entry.name.trim().slice(0, 40);
+    if (!name || projects.some((p) => p.name === name)) continue;
+    // A stable ID until the upgraded settings are saved, even if two windows read the old file.
+    const id = legacy ? `legacy-${Array.from(name, (c) => c.codePointAt(0)!.toString(16)).join('-')}` : entry.id;
+    if (typeof id !== 'string' || !/^[\w-]{1,300}$/.test(id) || projects.some((p) => p.id === id)) continue;
+    projects.push({ id, name });
+    if (projects.length === 50) break;
+  }
+  const taskProjects: Record<string, string> = {};
+  const assignments = legacy ? saved.taskFolders : saved.taskProjects;
+  if (assignments && typeof assignments === 'object') {
+    for (const [taskId, value] of Object.entries(assignments)) {
+      const project = projects.find((p) => (legacy ? p.name : p.id) === value);
+      if (project && /^[\w-]{1,64}$/.test(taskId) && taskId !== '__proto__') taskProjects[taskId] = project.id;
+    }
+  }
+  return { sort, projects, taskProjects };
+}
 
 /** The list in its sections: rows in the order of the sections, each section keeps the list's own order. `head` is
  *  set on a section's first row. One list (or only one section) has no headings. */
@@ -22,9 +51,10 @@ export function sectionize<T extends { id: string }>(
   if (sidebar.sort === 'groups' && groupNames.length > 1) {
     order = groupNames;
     sectionOf = groupOf;
-  } else if (sidebar.sort === 'folders' && sidebar.folders.length) {
-    order = [...sidebar.folders, NO_FOLDER];
-    sectionOf = (t) => (sidebar.folders.includes(sidebar.taskFolders[t.id]) ? sidebar.taskFolders[t.id] : NO_FOLDER);
+  } else if (sidebar.sort === 'folders' && sidebar.projects.length) {
+    order = [...sidebar.projects.map((p) => p.name), NO_FOLDER];
+    const names = new Map(sidebar.projects.map((p) => [p.id, p.name]));
+    sectionOf = (t) => names.get(sidebar.taskProjects[t.id]) ?? NO_FOLDER;
   } else return list.map((t) => ({ t, head: null }));
   const rank = (t: T) => {
     const i = order.indexOf(sectionOf(t));
@@ -38,21 +68,25 @@ export function sectionize<T extends { id: string }>(
 
 /** Puts a task into a folder (null: out of any folder). */
 export function moveToFolder(sidebar: Sidebar, taskId: string, folder: string | null): Sidebar {
-  const taskFolders = { ...sidebar.taskFolders };
-  if (folder && sidebar.folders.includes(folder)) taskFolders[taskId] = folder;
-  else delete taskFolders[taskId];
-  return { ...sidebar, taskFolders };
+  const taskProjects = { ...sidebar.taskProjects };
+  const project = sidebar.projects.find((p) => p.name === folder);
+  if (project) taskProjects[taskId] = project.id;
+  else delete taskProjects[taskId];
+  return { ...sidebar, taskProjects };
 }
 
 /** Adds a folder (trimmed, no duplicate); the list shows folders as soon as there is one. */
 export function addFolder(sidebar: Sidebar, name: string): Sidebar {
   const n = name.trim().slice(0, 40);
-  if (!n || n === NO_FOLDER || sidebar.folders.includes(n)) return sidebar;
-  return { ...sidebar, folders: [...sidebar.folders, n] };
+  if (!n || n === NO_FOLDER || sidebar.projects.length >= 50 || sidebar.projects.some((p) => p.name === n)) return sidebar;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return { ...sidebar, projects: [...sidebar.projects, { id, name: n }] };
 }
 
 /** Removes a folder; its tasks go back to No folder. */
 export function removeFolder(sidebar: Sidebar, name: string): Sidebar {
-  const taskFolders = Object.fromEntries(Object.entries(sidebar.taskFolders).filter(([, f]) => f !== name));
-  return { ...sidebar, folders: sidebar.folders.filter((f) => f !== name), taskFolders };
+  const project = sidebar.projects.find((p) => p.name === name);
+  if (!project) return sidebar;
+  const taskProjects = Object.fromEntries(Object.entries(sidebar.taskProjects).filter(([, id]) => id !== project.id));
+  return { ...sidebar, projects: sidebar.projects.filter((p) => p.id !== project.id), taskProjects };
 }

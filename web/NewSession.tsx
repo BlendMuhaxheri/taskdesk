@@ -157,13 +157,14 @@ export type NewTask = {
 
 /** `developer` (web/features.ts): folders, branches and places show. Off: the agent picks the folder by itself and the
  *  chips are the person's projects (the sidebar's own folders) instead of folders on disk. */
-export function NewSession({ onCancel, onStart, error: startError, developer = true, projects = [] }: { onCancel: () => void; onStart: (n: NewTask) => void; error?: string | null; developer?: boolean; projects?: string[] }) {
+export function NewSession({ onCancel, onStart, error: startError, developer = true, projects = [], initialProject = null }: { onCancel: () => void; onStart: (n: NewTask) => void; error?: string | null; developer?: boolean; projects?: string[]; initialProject?: string | null }) {
   const [prompt, setPrompt] = useState(() => read('new-draft') ?? '');
   // Every new task starts on "Automatic"; a folder picked here is for this task only.
   const [cwdPicked, setCwd] = useState(AUTO_FOLDER);
   // Developer off: always the automatic folder.
   const cwd = developer ? cwdPicked : AUTO_FOLDER;
-  const [project, setProject] = useState<string | null>(null);
+  const [project, setProject] = useState(initialProject);
+  useEffect(() => setProject(initialProject), [initialProject]);
   const [newProject, setNewProject] = useState<string | null>(null);
   // The folder picker (FolderRef.tsx): "@" puts @path/ into the text.
   const [folderPick, setFolderPick] = useState<{ from: number; to: number } | null>(null);
@@ -365,7 +366,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
       onStart({
         task,
         text,
-        ...(project ? { project } : {}),
+        ...(project && !incognito ? { project } : {}),
         voice: { id: 'local', seconds: rec.seconds, state: 'pending' },
         create: async () => {
           const v = await api.voice(rec.wav);
@@ -374,7 +375,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
       });
       return;
     }
-    onStart({ task, text, ...(project ? { project } : {}), create: async () => api.create({ ...body, prompt: await compose(text) }) });
+    onStart({ task, text, ...(project && !incognito ? { project } : {}), create: async () => api.create({ ...body, prompt: await compose(text) }) });
   };
 
   const togglePrivate = () => {
@@ -468,7 +469,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
     >
       {files.overlay}
       <div className="drag-strip" />
-      <div className="ns-head">{incognito ? tr('Incognito task') : privateOn ? tr('Private task') : tr('New task')}</div>
+      <div className="ns-head">{incognito ? tr('Incognito task') : privateOn ? tr('Private task') : project ? tr('New task in {project}', { project }) : tr('New task')}</div>
       <div className="ns-center">
         <div className="ns-stack">
           <h2 className="ns-title">{incognito ? tr('What should the incognito agent do?') : tr('What should the agent do?')}</h2>

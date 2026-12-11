@@ -1,0 +1,2 @@
+.side-list > .side-group:has(.side-project-new) { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.side-project-new { flex: none; }
