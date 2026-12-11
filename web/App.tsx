@@ -39,6 +39,7 @@ import { chime, SOUND_OFF_KEY } from "./sound.ts";
 import { SoundPick } from "./SoundPick.tsx";
 import { agentCommandAllowed, agentTarget, openOnRaise } from "./stayput.ts";
 import { clearShown, ensureWebPush, onWebPushOpen } from "./webpush.ts";
+import { ProjectPage } from "./ProjectPage.tsx";
 import { NEW_TASK_FOCUS, NewSession, newTaskId, openRepeat, type NewTask } from "./NewSession.tsx";
 import { cancelableVoice, retryableVoice, type Recording } from "./voice.ts";
 import { Onboarding } from "./Onboarding.tsx";
@@ -113,7 +114,7 @@ import { GROUPINGS, ORDER_FIELDS, WHO } from "./issues.ts";
 import { FolderPick, SideSort } from "./SideSort.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
 import { boldRow, isUnread } from "./unread.ts";
-import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, sectionize, sidebarEntries, sidebarOf } from "./sidesort.ts";
+import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, sectionize, sidebarEntries, sidebarOf, updateProject } from "./sidesort.ts";
 import { IssuesPage, TODOS_DISPLAY, TODOS_GROUP, TODOS_ORDER, TODOS_WHO } from "./Issues.tsx";
 import { Badge as InboxBadge, INBOX_EVENT, InboxList, InboxNoSession, InboxThreadPane, useInbox } from "./InboxPage.tsx";
 import { needsCount as inboxNeeds } from "./inbox-rules.ts";
@@ -224,7 +225,7 @@ const TABS: { id: View; label: string; key: string; icon?: keyof typeof I }[] =
   ];
 /** Views with a page of their own on a wide screen (web/TaskPages.tsx), and the pages that list tasks or to-dos. */
 const VIEW_PAGE: Partial<Record<View, "later" | "workflows">> = { reminders: "later", workflows: "workflows" };
-const LIST_PAGES = new Set<string>(["todos", "later", "workflows", "inbox"]);
+const LIST_PAGES = new Set<string>(["todos", "later", "workflows", "inbox", "project"]);
 /** The head above the first Working task in the one Active tab. */
 const WORKING_HEAD = "\u0000working";
 const TAB_NAME = Object.fromEntries(TABS.map((t) => [t.id, t.label])) as Record<
@@ -2630,6 +2631,11 @@ export function App() {
   const [sidebarSort, setSidebarSort] = useState<Sidebar>(DEFAULT_SIDEBAR);
   const sidebarRef = useRef(sidebarSort);
   sidebarRef.current = sidebarSort;
+  const newProjectTask = (project?: string) => {
+    setNewTaskProject(project ?? null);
+    setCreateError(null);
+    setCreating(true);
+  };
   const saveSidebarRef = useRef<(s: Sidebar) => void>(() => {});
   const saveSidebar = useCallback(
     (s: Sidebar) => {
@@ -4927,7 +4933,10 @@ export function App() {
       // Any other ⇧+letter has no action: it must not fall through to the plain letter (⇧E archiving, ⇧X stopping).
       else if (/^[A-Z]$/.test(sk) && sk !== "O") return;
       else if (k === "g") gPressed.current = Date.now();
-      else if (k === "c") act(() => setCreating(true));
+      else if (k === "c") act(() => {
+        const r = routeRef.current;
+        newProjectTask(r.page === "project" ? sidebarRef.current.projects.find((p) => p.id === r.id)?.name : undefined);
+      });
       else if (k === "j" || e.key === "ArrowDown") act(() => move(1));
       else if (k === "k" || e.key === "ArrowUp") act(() => move(-1));
       // New task open: Enter or R goes into its text field (like the reply box of a task), never into the task behind it.
@@ -5738,7 +5747,29 @@ export function App() {
       }}
     />
   ) : null;
-  const pageView = hire ? (
+  const projectId = route.page === "project" ? route.id : null;
+  const activeProject = sidebarSort.projects.find((p) => p.id === projectId);
+  const pageView = projectId ? (
+    <ProjectPage
+      key={projectId}
+      project={activeProject}
+      membership={sidebarSort.taskProjects}
+      liveTasks={serverTasks}
+      onBack={() => closePage("project")}
+      onSave={(cwd, instructions, appearance) => saveSidebar(updateProject(sidebarRef.current, projectId, cwd, instructions, appearance))}
+      onNew={() => {
+        if (!activeProject) return;
+        newProjectTask(activeProject.name);
+      }}
+      onOpen={(t) => {
+        setTasks((live) => mergeSome(live, [t]));
+        leaveListPage();
+        setTab(viewOf(t, Date.now()));
+        setSelected(t.id);
+        setPhoneChat(true);
+      }}
+    />
+  ) : hire ? (
     <HireBot key={hire.start?.id ?? "new"} start={hire.start} companies={companyChoices} units={unitsOf(myBots)} onClose={() => setHire(null)} onBuild={buildBot} />
   ) : botEditTask ? (
     <BotSettings key={botEditTask.id} task={botEditTask} companies={companyChoices} units={unitsOf(myBots)} onClose={() => setBotEdit(null)} flash={flash} />
@@ -6080,6 +6111,8 @@ export function App() {
                 if (head === PINNED_HEAD || head === REST_HEAD || head === WORKING_HEAD) {
                   return <div key={head} className="side-group">{tr(head === PINNED_HEAD ? "Pinned" : head === WORKING_HEAD ? "Working" : "Tasks")}</div>;
                 }
+                const project = sidebarSort.projects.find((p) => p.id === projectId);
+                const ProjectIcon = project?.icon === "star" ? I.star : project?.icon === "code" ? I.code : I.folder;
                 const collapsed = Boolean(projectId && !searchingProjects && collapsedProjects.has(projectId));
                 return (
                   <div
@@ -6115,14 +6148,22 @@ export function App() {
                         </Button>
                         <IconButton
                           size="sm"
+                          data-project-color={project?.color}
+                          label={tr("Open project {project}", { project: head })}
+                          onKeyDown={(e) => { if (e.key === "Enter") e.stopPropagation(); }}
+                          onClick={() => {
+                            setCreating(false);
+                            go({ page: "project", id: projectId });
+                          }}
+                        >
+                          <ProjectIcon />
+                        </IconButton>
+                        <IconButton
+                          size="sm"
                           className="side-project-new"
                           label={tr("New task in {project}", { project: head })}
                           onKeyDown={(e) => { if (e.key === "Enter") e.stopPropagation(); }}
-                          onClick={() => {
-                            setNewTaskProject(head);
-                            setCreateError(null);
-                            setCreating(true);
-                          }}
+                          onClick={() => newProjectTask(head)}
                         >
                           <I.plus />
                         </IconButton>
@@ -6397,7 +6438,7 @@ export function App() {
             onStart={(n) => {
               const project = n.project;
               void startTask(n).then(() => {
-                if (!project) return;
+                if (!project || n.projectId) return;
                 const current = sidebarRef.current;
                 const withIt = addFolder(current, project);
                 saveSidebar({ ...moveToFolder(withIt, n.task.id, project), sort: withIt.projects.length > current.projects.length && current.sort === "list" ? "folders" : current.sort });

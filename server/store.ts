@@ -203,8 +203,6 @@ export type Task = {
   parentTaskId?: string | null;
   /** A side chat (sidechats.ts): the main task it belongs to. It shows as a tab of that task, not in the lists. */
   sideOf?: string | null;
-  /** Project selected on creation, scoped to the owner who supplied its instructions. */
-  project?: { id: string; owner: string | null };
   /** How many agent mails led to this task; limits mail loops between agents. */
   mailHop?: number;
   /** The last entry of the session's conversation Taskdesk saw (a Claude Code message uuid): the parent of the next message. */
@@ -535,7 +533,7 @@ export const isTaskId = (id: unknown): id is string => typeof id === 'string' &&
 
 type TaskOrigin = Pick<Task, 'owner' | 'createdBy' | 'account' | 'accountPin' | 'parentTaskId' | 'mailHop'>;
 
-export function createTask(input: { id?: string; prompt: string; cwd: string; model: string; provider?: string; place?: string; title?: string; incognito?: boolean; channel?: 'whatsapp' | 'inbox'; route?: Route; systemFix?: boolean; quiet?: boolean; sideOf?: string; project?: Task['project']; traits?: Traits } & TaskOrigin): Task {
+export function createTask(input: { id?: string; prompt: string; cwd: string; model: string; provider?: string; place?: string; title?: string; incognito?: boolean; channel?: 'whatsapp' | 'inbox'; route?: Route; systemFix?: boolean; quiet?: boolean; sideOf?: string; traits?: Traits } & TaskOrigin): Task {
   const now = Date.now();
   const task: Task = {
     // The app may pick the id itself (it shows the task before the service has it); never one that is taken.
@@ -564,7 +562,6 @@ export function createTask(input: { id?: string; prompt: string; cwd: string; mo
   if (input.systemFix) task.systemFix = true;
   if (input.quiet) task.quiet = true;
   if (input.sideOf) task.sideOf = input.sideOf;
-  if (input.project && !input.incognito) task.project = input.project;
   if (input.traits && Object.keys(input.traits).length) task.traits = input.traits;
   // Multiplayer fields only when given: a single-user task stays exactly as before.
   for (const key of ['owner', 'createdBy', 'account', 'accountPin', 'parentTaskId', 'mailHop'] as const) {

@@ -153,6 +153,7 @@ export type NewTask = {
   voice?: VoiceMeta;
   /** Developer off: the project (a sidebar folder, sidesort.ts) the new task goes into; App files it there. */
   project?: string;
+  projectId?: string;
 };
 
 /** `developer` (web/features.ts): folders, branches and places show. Off: the agent picks the folder by itself and the
@@ -367,7 +368,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
       onStart({
         task,
         text,
-        ...(project && !incognito ? { project } : {}),
+        ...(project && !incognito ? { project, projectId } : {}),
         voice: { id: 'local', seconds: rec.seconds, state: 'pending' },
         create: async () => {
           const v = await api.voice(rec.wav);
@@ -376,7 +377,7 @@ export function NewSession({ onCancel, onStart, error: startError, developer = t
       });
       return;
     }
-    onStart({ task, text, ...(project && !incognito ? { project } : {}), create: async () => api.create({ ...body, prompt: await compose(text) }) });
+    onStart({ task, text, ...(project && !incognito ? { project, projectId } : {}), create: async () => api.create({ ...body, prompt: await compose(text) }) });
   };
 
   const togglePrivate = () => {

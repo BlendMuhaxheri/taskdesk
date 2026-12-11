@@ -3,7 +3,7 @@
 // add and remove right in the menu. A task goes into a folder with a right click on its row (FolderPick) or by dragging
 // it onto a folder's heading. Rules in web/sidesort.ts.
 import { useEffect, useRef, useState } from 'react';
-import type { Sidebar, SidebarProject } from './api.ts';
+import type { ProjectAppearance, Sidebar, SidebarProject } from './api.ts';
 import { I } from './icons.tsx';
 import { useT } from './i18n.ts';
 import { NO_FOLDER, addFolder, removeFolder, updateProject } from './sidesort.ts';
@@ -99,8 +99,8 @@ export function SideSort({ sidebar, onChange, who, onWho, showWho, groups }: { s
         </Menu>
       )}
       {editing && (
-        <ProjectSettings project={editing} onClose={() => setEditing(null)} onSave={(cwd, instructions) => {
-          onChange(updateProject(sidebar, editing.id, cwd, instructions));
+        <ProjectSettings project={editing} onClose={() => setEditing(null)} onSave={(cwd, instructions, appearance) => {
+          onChange(updateProject(sidebar, editing.id, cwd, instructions, appearance));
           setEditing(null);
         }} />
       )}
@@ -108,16 +108,18 @@ export function SideSort({ sidebar, onChange, who, onWho, showWho, groups }: { s
   );
 }
 
-function ProjectSettings({ project, onClose, onSave }: { project: SidebarProject; onClose: () => void; onSave: (cwd: string, instructions: string) => void }) {
+export function ProjectSettings({ project, onClose, onSave }: { project: SidebarProject; onClose: () => void; onSave: (cwd: string, instructions: string, appearance: ProjectAppearance) => void }) {
   const tr = useT();
   const [cwd, setCwd] = useState(project.cwd ?? '');
   const [instructions, setInstructions] = useState(project.instructions ?? '');
+  const [icon, setIcon] = useState(project.icon);
+  const [color, setColor] = useState(project.color);
   return (
     <Dialog className="sidebar-project-settings" onClose={onClose} onKeyDown={(e) => {
       if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
     }}>
       <h2>{tr("Edit project {name}", { name: project.name })}</h2>
-      <form onSubmit={(e) => { e.preventDefault(); onSave(cwd, instructions); }}>
+      <form onSubmit={(e) => { e.preventDefault(); onSave(cwd, instructions, { icon, color }); }}>
         <label>
           <span>{tr("Default working folder")}</span>
           <input className="plain" value={cwd} onChange={(e) => setCwd(e.target.value)} maxLength={1024} autoFocus />
@@ -125,6 +127,28 @@ function ProjectSettings({ project, onClose, onSave }: { project: SidebarProject
         <label>
           <span>{tr("Project instructions")}</span>
           <textarea className="plain" value={instructions} onChange={(e) => setInstructions(e.target.value)} maxLength={8000} rows={6} />
+        </label>
+        <label>
+          <span>{tr("Project icon")}</span>
+          <select className="plain" value={icon ?? ""} onChange={(e) => {
+            const value = e.target.value;
+            setIcon(value === "star" || value === "code" ? value : undefined);
+          }}>
+            <option value="">{tr("Folder")}</option>
+            <option value="star">{tr("Star")}</option>
+            <option value="code">{tr("Code")}</option>
+          </select>
+        </label>
+        <label>
+          <span>{tr("Project color")}</span>
+          <select className="plain" value={color ?? ""} onChange={(e) => {
+            const value = e.target.value;
+            setColor(value === "green" || value === "amber" ? value : undefined);
+          }}>
+            <option value="">{tr("Default")}</option>
+            <option value="green">{tr("Green")}</option>
+            <option value="amber">{tr("Amber")}</option>
+          </select>
         </label>
         <div className="sidebar-project-settings-actions">
           <Button onClick={onClose}>{tr("Cancel")}</Button>
