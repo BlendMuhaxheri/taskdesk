@@ -29,7 +29,7 @@ import { combinePicks, earlyCheckDue, earlyPrompt, earlySystem, judgeModel, pars
 import { logRoute } from './routelog.ts';
 import { afterRun, doneBackToWorkflows, gateDecision, gateFailure, isFailedEnd, isQuietEnd, jobConnectors, quietLineToHide, limitServers, quietNote, runGate, statePath, legacyStatePath, workflowEnd } from './schedgate.ts';
 import { jobLast } from './worklist.ts';
-import { uploadCopyName, uploadPaths } from './uploadpaths.ts';
+import { downloadProfile, uploadCopyName, uploadPaths } from './uploadpaths.ts';
 import { isAgentCommand, shownCommands, type SessionCommand } from '../web/slash.ts';
 import { type AskEv, answerNote, cardBeforeAnswer, closedNote, asksQuestion, leftNote, stateBefore } from './asks.ts';
 import { asPerson, currentPerson, getSettings, macTasksOf, useMacOf, userName } from './settings.ts';
@@ -52,7 +52,7 @@ import { cuaPermissions } from './macperms.ts';
 import { computerUseOn } from '../web/features.ts';
 import { claudeRun, reasoningOf } from '../web/modeloptions.ts';
 import { CLOSE_WAIT_MS, clearClosing, closingNote, closingNow, continueNote, markClosing, parseWips, touchedOf, wipAllScript, wipLines, type WipAt } from './closing.ts';
-import { browserExpected, browserFor, browserReady, macOnline, onHandBack, profileFor, sensitiveAfterTurn, setCallingTask, taskTab } from './browser.ts';
+import { BROWSER_DIR, browserExpected, browserFor, browserReady, macOnline, onHandBack, profileFor, sensitiveAfterTurn, setCallingTask, taskTab } from './browser.ts';
 import { checkWatches, COMMAND_TIMEOUT_MS, WATCH_POLL_MS, type WatchDeps } from './cardwatch.ts';
 import { MCP_TOKEN_HEADER, issuedMcpToken, mcpTokenFor, personHome, restoreMcpToken } from './authz.ts';
 import { openMcpForward } from './mcpforward.ts';
@@ -1717,14 +1717,24 @@ function uploadsForSession(task: Task, place: Place, owner: Person | null, messa
 
 /**
  * Multiplayer: files dropped into a message live in the service's uploads folder (voice recordings in its voice
- * folder), which the owner's user cannot read. Copies each one the message names into the owner's
- * ~/tmp/taskdesk-uploads (through the wrapper, as them) and points the message there. A file that cannot be copied keeps its path (the agent then says it cannot read it).
+ * folder, server-browser downloads in its browser folder), which the owner's user cannot read. Copies each one the
+ * message names into the owner's ~/tmp/taskdesk-uploads (through the wrapper, as them) and points the message there.
+ * A file that cannot be copied keeps its path (the agent then says it cannot read it).
  */
 async function shareUploads(owner: Person, cwd: string, taskId: string, message: string, incognito: boolean, writers: readonly (string | null | undefined)[]): Promise<string> {
   const root = path.join(DATA_DIR, 'uploads') + path.sep;
   const isFile = (p: string) => { const real = path.resolve(p); return real.startsWith(root) && !!fs.statSync(real, { throwIfNoEntry: false })?.isFile() && uploadMayGo(real, writers); };
+  // Files the server browser downloaded (the downloads chip's "Send to agent"): one folder per profile, the person's
+  // id in multiplayer, so only a download of the owner's or a writer's own profile goes.
+  const dlRoot = path.join(BROWSER_DIR, 'downloads') + path.sep;
+  const dlReal = fs.existsSync(dlRoot) ? fs.realpathSync(dlRoot) + path.sep : dlRoot;
+  const isDownload = (p: string) => {
+    const real = fs.realpathSync(p);
+    const profile = downloadProfile(real, dlReal);
+    return !!profile && writers.includes(profile) && fs.statSync(real).isFile();
+  };
   let out = message;
-  for (const from of [...uploadPaths(message, root, isFile), ...taskVoiceFiles(message, taskId)]) {
+  for (const from of [...uploadPaths(message, root, isFile), ...uploadPaths(message, dlRoot, isDownload), ...taskVoiceFiles(message, taskId)]) {
     const real = path.resolve(from);
     const name = uploadCopyName(real);
     // runAs throws on a bad person or folder: then the file keeps its path, as for a failed copy.
